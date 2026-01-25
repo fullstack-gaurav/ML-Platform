@@ -1,0 +1,36 @@
+{{- if and .Values.service.enabled (not .Values.kserve.enabled) }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "orate-application.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ include "orate-application.name" . }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+{{- end }}
+{{- $monitoring := .Values.monitoring | default dict -}}
+{{- $serviceMonitor := $monitoring.serviceMonitor | default dict -}}
+{{- if and .Values.kserve.enabled ($monitoring.enabled | default false) ($serviceMonitor.enabled | default true) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "orate-application.name" . }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+    orate.ai/metrics: {{ include "orate-application.name" . }}
+spec:
+  selector:
+    serving.kserve.io/inferenceservice: {{ include "orate-application.name" . }}
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: {{ .Values.containerPort }}
+{{- end }}

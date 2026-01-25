@@ -1,0 +1,22 @@
+{{- if and .Values.ingress.enabled (not .Values.kserve.enabled) }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "orate-application.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "orate-application.name" . }}
+                port:
+                  number: {{ .Values.service.port }}
+{{- end }}

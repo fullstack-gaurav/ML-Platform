@@ -1,0 +1,65 @@
+name: llm-router
+workload: agent
+
+image:
+  repository: 898240539177.dkr.ecr.ap-south-1.amazonaws.com/orate-agents
+  tag: "llm-router-c613c5303641"
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+containerPort: 4000
+
+service:
+  enabled: true
+  port: 80
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1536Mi
+
+rollout:
+  enabled: false
+istio:
+  enabled: false
+kong:
+  enabled: false
+predictionLog:
+  enabled: false
+
+agent:
+  # Public route: http://api.<ip>.nip.io:30081/agents/llm-router/ (Swagger at that path).
+  # Auth is LiteLLM's master key (LITELLM_MASTER_KEY); calls without it get 401.
+  kong:
+    enabled: true
+    pathPrefix: /agents
+  env:
+    # Kong strips /agents/llm-router; this makes Swagger/OpenAPI point at the prefix.
+    SERVER_ROOT_PATH: /agents/llm-router
+    INHOUSE_SMALL_API_BASE: http://llm-inhouse-small-predictor.llm-inhouse-small.svc.cluster.local/openai/v1
+    PAID_FAST_MODEL: openai/gpt-4.1-mini
+    PAID_FRONTIER_MODEL: openai/gpt-4.1
+    PAID_FRONTIER_ALT_MODEL: anthropic/claude-sonnet-4-5
+    PAID_EMBED_MODEL: openai/text-embedding-3-small
+    # rca-agent sends logs: redact PII, then allow paid models.
+    APP_POLICIES: '{"default": {"allow_paid": true}, "rca-agent": {"redact_to_paid": true}}'
+    STORE_MODEL_IN_DB: "False"
+  externalSecrets:
+    - name: llm-providers
+      store: aws-secrets-manager
+      extract: orator/dev/agents/llm-providers
+    - name: llm-router-keys
+      store: aws-secrets-manager
+      extract: orator/dev/agents/llm-router
+  postgres:
+    enabled: true
+    databaseUrlSchema: litellm
+  probes:
+    livenessPath: /health/liveliness
+    readinessPath: /health/readiness
+    startupFailureThreshold: 60
+  # LiteLLM generates its Prisma client at startup and needs a writable root filesystem.
+  podSecurityContext: null

@@ -1,0 +1,93 @@
+# In-house small LLM served by vLLM (OpenAI-compatible), behind llm-router.
+# OpenAI API: http://llm-inhouse-vllm-predictor.llm-inhouse-vllm.svc.cluster.local/v1
+# (vLLM serves at /v1; the Hugging Face runtime used by llm-inhouse-small serves at /openai/v1.)
+#
+# Not yet wired into llm-router: to use it, add a model group in
+# agents-platform/services/llm-router/config/config.yaml (openai/llm-inhouse-vllm) and an
+# INHOUSE_VLLM_API_BASE env in applications/llm-router/values.yaml.
+#
+# CPU on the ML worker by default (slow, but restricted data never leaves the cluster).
+# With devops-infra gpu_worker_count=1, switch to the GPU node:
+#   image: repository vllm/vllm-openai, tag v0.31.0-cu129
+#   args: drop --dtype=float32 (use auto); add --gpu-memory-utilization=0.90; raise --max-model-len
+#   env: drop VLLM_CPU_KVCACHE_SPACE
+#   nodeSelector: {orate.ai/workload: gpu}; tolerations: key orate.ai/workload value gpu
+#   resources.limits: nvidia.com/gpu: 1
+name: llm-inhouse-vllm
+
+replicaCount: 1
+containerPort: 8080
+
+service:
+  enabled: false
+
+rollout:
+  enabled: false
+istio:
+  enabled: false
+kong:
+  enabled: false
+predictionLog:
+  enabled: false
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+
+kserve:
+  enabled: true
+  predictor:
+    containerName: kserve-container
+    image:
+      # Public Docker Hub image (~3.3 GB). Mirror it to ECR (orate-agents or a models repo)
+      # before relying on this in production, to avoid Docker Hub rate limits and slow pulls.
+      repository: vllm/vllm-openai-cpu
+      tag: "v0.31.0"
+      pullPolicy: IfNotPresent
+    # The image entrypoint is `vllm serve`; the first arg is the model.
+    args:
+      - Qwen/Qwen2.5-0.5B-Instruct
+      - --served-model-name=llm-inhouse-vllm
+      - --host=0.0.0.0
+      - --port=8080
+      # float32: bfloat16 falls back to a very slow path on CPUs without native bf16 support.
+      - --dtype=float32
+      - --max-model-len=2048
+    env:
+      - name: HF_HOME
+        value: /tmp/hf
+      # Whole GiB of RAM reserved for the KV cache (must be an integer).
+      - name: VLLM_CPU_KVCACHE_SPACE
+        value: "1"
+    # vLLM's own /health: 200 once the engine is up (model download + load + warmup).
+    probePath: /health
+    # First start downloads the model and compiles kernels: allow ~15 minutes.
+    startupFailureThreshold: 180
+    # vLLM needs more shared memory than the 64 MB Kubernetes default.
+    volumes:
+      - name: dshm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 1Gi
+    volumeMounts:
+      - name: dshm
+        mountPath: /dev/shm
+    nodeSelector:
+      orate.ai/workload: ml
+    tolerations:
+      - key: orate.ai/workload
+        operator: Equal
+        value: ml
+        effect: NoSchedule
+    # Measured ~5-7 GiB RAM for this model in float32 (weights ~2 GiB + 1 GiB KV cache + runtime).
+    # Make sure the ML worker node has this much free memory.
+    resources:
+      requests:
+        cpu: "2"
+        memory: 6Gi
+      limits:
+        cpu: "4"
+        memory: 10Gi
+
+monitoring:
+  enabled: false

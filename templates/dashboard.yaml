@@ -1,0 +1,65 @@
+{{- $monitoring := .Values.monitoring | default dict -}}
+{{- $dashboard := $monitoring.dashboard | default dict -}}
+{{- $queries := $dashboard.queries | default dict -}}
+{{- if and ($monitoring.enabled | default false) ($dashboard.enabled | default false) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "orate-application.name" . }}-grafana-dashboard
+  namespace: {{ .Release.Namespace }}
+  labels:
+    grafana_dashboard: "1"
+    {{- include "orate-application.labels" . | nindent 4 }}
+data:
+  {{ include "orate-application.name" . }}.json: |
+    {
+      "title": "{{ include "orate-application.name" . }}",
+      "uid": "{{ include "orate-application.name" . }}",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "15s",
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Model health",
+          "gridPos": {"h": 5, "w": 6, "x": 0, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": {{ $queries.health | default "" | quote }}, "legendFormat": "health"}],
+          "fieldConfig": {"defaults": {"min": 0, "max": 1, "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}}}
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Requests (5m)",
+          "gridPos": {"h": 5, "w": 6, "x": 6, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": {{ $queries.requests | default "" | quote }}, "legendFormat": "requests"}]
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "Request rate",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 5},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": {{ $queries.requestRate | default "" | quote }}, "legendFormat": "status={{ "{{status}}" }}"}]
+        },
+        {
+          "id": 4,
+          "type": "timeseries",
+          "title": "p95 latency",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 5},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": {{ $queries.p95Latency | default "" | quote }}, "legendFormat": "p95"}]
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Error rate",
+          "gridPos": {"h": 8, "w": 24, "x": 0, "y": 13},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": {{ $queries.errorRate | default "" | quote }}, "legendFormat": "error rate"}]
+        }
+      ]
+    }
+{{- end }}

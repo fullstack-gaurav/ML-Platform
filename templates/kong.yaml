@@ -1,0 +1,156 @@
+{{- if .Values.kong.enabled }}
+{{- $name := include "orate-application.name" . -}}
+{{- $meshHost := include "orate-application.istioHost" . -}}
+{{- $apiHost := .Values.kong.apiHost | default "api.local" -}}
+{{- $pathPrefix := printf "%s/%s" (.Values.kong.pathPrefix | default "/models") $name -}}
+{{- $backend := include "orate-application.kongBackend" . -}}
+{{- $plugins := include "orate-application.kongPlugins" . -}}
+{{- $modelType := include "orate-application.modelType" . -}}
+{{- $modelVersion := .Values.image.tag | default "" -}}
+{{- $logger := include "orate-application.loggerService" . -}}
+{{- if not .Values.kserve.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-mesh-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+spec:
+  type: ExternalName
+  externalName: istio-ingress.istio-ingress.svc.cluster.local
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+---
+apiVersion: configuration.konghq.com/v1
+kind: KongPlugin
+metadata:
+  name: {{ $name }}-mesh-host
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+plugin: request-transformer
+config:
+  replace:
+    headers:
+      - {{ printf "Host:%s" $meshHost | quote }}
+---
+{{- if .Values.predictionLog.enabled }}
+apiVersion: configuration.konghq.com/v1
+kind: KongPlugin
+metadata:
+  name: {{ $name }}-predict-buffer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+plugin: pre-function
+config:
+  access:
+    - |
+      if kong.request.get_method() == "POST" then
+        local path = kong.request.get_path()
+        if not string.find(path, "health", 1, true) and not string.find(path, "metrics", 1, true) then
+          kong.service.request.enable_buffering()
+        end
+      end
+---
+apiVersion: configuration.konghq.com/v1
+kind: KongPlugin
+metadata:
+  name: {{ $name }}-predict-log
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+plugin: http-log
+config:
+  http_endpoint: {{ printf "%s/v1/kong" $logger | quote }}
+  method: POST
+  content_type: application/json
+  timeout: 2000
+  keepalive: 5000
+  custom_fields_by_lua:
+    model_name: |
+      return {{ $name | quote }}
+    model_type: |
+      return {{ $modelType | quote }}
+    model_version: |
+      return {{ $modelVersion | quote }}
+    request_body: |
+      local ok, body = pcall(function() return kong.request.get_raw_body() end)
+      if ok and body and body ~= "" then return body end
+      return nil
+    response_body: |
+      local ok, body = pcall(function() return kong.service.response.get_raw_body() end)
+      if ok and body and body ~= "" then return body end
+      return nil
+---
+{{- end }}
+{{- end }}
+# Unified API: http://api.<ip>.nip.io:30081/models/<app>/...
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}-kong-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+  annotations:
+    konghq.com/strip-path: "true"
+    konghq.com/protocols: "http"
+    {{- if $plugins }}
+    konghq.com/plugins: {{ $plugins }}
+    {{- end }}
+spec:
+  ingressClassName: {{ .Values.kong.ingressClass | default "kong" }}
+  rules:
+    - host: {{ $apiHost | quote }}
+      http:
+        paths:
+          - path: {{ $pathPrefix | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $backend }}
+                port:
+                  number: 80
+    # No Host: browsers hitting http://<IP>:30081/models/<app>/ send Host=<IP>:30081,
+    # which does not match api.local. Path still selects the model.
+    - http:
+        paths:
+          - path: {{ $pathPrefix | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $backend }}
+                port:
+                  number: 80
+---
+# Per-model Host: http://<app>.<ip>.nip.io:30081/...
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}-kong-host
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+  annotations:
+    konghq.com/protocols: "http"
+    {{- if $plugins }}
+    konghq.com/plugins: {{ $plugins }}
+    {{- end }}
+spec:
+  ingressClassName: {{ .Values.kong.ingressClass | default "kong" }}
+  rules:
+    - host: {{ $meshHost | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $backend }}
+                port:
+                  number: 80
+{{- end }}

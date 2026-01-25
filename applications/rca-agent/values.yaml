@@ -1,0 +1,49 @@
+name: rca-agent
+workload: agent
+
+image:
+  repository: 898240539177.dkr.ecr.ap-south-1.amazonaws.com/orate-agents
+  tag: "rca-agent-1bb0bd7bc9da"
+  pullPolicy: IfNotPresent
+
+# One replica: alert de-duplication and SSE progress are per pod.
+replicaCount: 1
+containerPort: 8080
+
+service:
+  enabled: true
+  port: 80
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 192Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+rollout:
+  enabled: false
+istio:
+  enabled: false
+kong:
+  enabled: false
+predictionLog:
+  enabled: false
+
+agent:
+  env:
+    ARTIFACTS_BUCKET: orator-dev-agent-artifacts
+    AWS_REGION: ap-south-1
+    MLFLOW_TRACKING_URI: http://mlflow.mlflow.svc.cluster.local:5000
+    RCA_MAX_CONCURRENT: "2"
+    RCA_ADMIN_APPS: platform,rca-agent
+  externalSecrets:
+    - name: router-client
+      store: aws-secrets-manager
+      data:
+        - secretKey: LLM_ROUTER_API_KEY
+          remoteKey: orator/dev/agents/llm-router
+          property: LITELLM_MASTER_KEY
+  postgres:
+    enabled: true

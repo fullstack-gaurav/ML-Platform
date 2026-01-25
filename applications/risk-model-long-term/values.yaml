@@ -1,0 +1,58 @@
+name: risk-model-long-term
+
+replicaCount: 1
+containerPort: 8080
+
+service:
+  enabled: false
+  port: 8080
+
+ingress:
+  enabled: false
+  className: nginx
+  host: risk-model-long-term.local
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 3
+  cpuUtilization: 70
+
+rollout:
+  enabled: false
+
+istio:
+  enabled: false
+
+kong:
+  enabled: true
+
+predictionLog:
+  modelType: sklearn
+
+kserve:
+  enabled: true
+  predictor:
+    containerName: kserve-container
+    image:
+      repository: 898240539177.dkr.ecr.ap-south-1.amazonaws.com/risk-model-long-term
+      tag: "0095c57b2b2888b278ce3f81a861556f18898fbc"
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+monitoring:
+  enabled: false

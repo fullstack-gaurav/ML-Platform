@@ -1,0 +1,155 @@
+{{- if and .Values.istio.enabled (not .Values.kserve.enabled) }}
+{{- $strategy := include "orate-application.strategy" . -}}
+{{- $name := include "orate-application.name" . -}}
+{{- $svcPort := .Values.service.port -}}
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+spec:
+  hosts:
+    - {{ include "orate-application.istioHost" . | quote }}
+  gateways:
+    - {{ $name }}-gateway
+  http:
+{{- range $route := (.Values.istio.extraHttpRoutes | default list) }}
+    - name: {{ $route.name | required "istio.extraHttpRoutes[].name is required" }}
+      {{- with $route.match }}
+      match:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      route:
+        {{- range $dest := $route.destinations }}
+        - destination:
+            host: {{ $dest.host | required "istio.extraHttpRoutes[].destinations[].host is required" | quote }}
+            {{- if $dest.port }}
+            port:
+              number: {{ $dest.port }}
+            {{- end }}
+          weight: {{ $dest.weight | int }}
+        {{- end }}
+{{- end }}
+{{- if and .Values.rollout.enabled (ne $strategy "none") }}
+    - name: pin-canary
+      match:
+        - headers:
+            x-orate-rollout:
+              exact: canary
+      route:
+        - destination:
+            host: {{ $name }}-canary
+            port:
+              number: {{ $svcPort }}
+          weight: 100
+    - name: pin-stable
+      match:
+        - headers:
+            x-orate-rollout:
+              exact: stable
+      route:
+        - destination:
+            host: {{ $name }}-stable
+            port:
+              number: {{ $svcPort }}
+          weight: 100
+{{- end }}
+    - name: primary
+      route:
+{{- if eq $strategy "canary" }}
+        - destination:
+            host: {{ $name }}-stable
+            port:
+              number: {{ $svcPort }}
+          weight: 100
+        - destination:
+            host: {{ $name }}-canary
+            port:
+              number: {{ $svcPort }}
+          weight: 0
+{{- else if eq $strategy "blueGreen" }}
+        - destination:
+            host: {{ $name }}-stable
+            port:
+              number: {{ $svcPort }}
+          weight: 100
+{{- else }}
+        - destination:
+            host: {{ $name }}
+            port:
+              number: {{ $svcPort }}
+          weight: 100
+{{- end }}
+---
+apiVersion: networking.istio.io/v1beta1
+kind: Gateway
+metadata:
+  name: {{ $name }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+spec:
+  selector:
+    istio: ingressgateway
+  servers:
+    - port:
+        number: 80
+        name: http
+        protocol: HTTP
+      hosts:
+        - {{ include "orate-application.istioHost" . | quote }}
+---
+{{- if eq $strategy "none" }}
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  host: {{ $name }}
+  trafficPolicy:
+    connectionPool:
+      http:
+        http2MaxRequests: 100
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 10s
+      baseEjectionTime: 30s
+{{- else }}
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: {{ $name }}-stable
+  namespace: {{ .Release.Namespace }}
+spec:
+  host: {{ $name }}-stable
+  trafficPolicy:
+    connectionPool:
+      http:
+        http2MaxRequests: 100
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 10s
+      baseEjectionTime: 30s
+{{- if or (eq $strategy "canary") (eq $strategy "blueGreen") }}
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: {{ $name }}-canary
+  namespace: {{ .Release.Namespace }}
+spec:
+  host: {{ $name }}-canary
+  trafficPolicy:
+    connectionPool:
+      http:
+        http2MaxRequests: 100
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 10s
+      baseEjectionTime: 30s
+{{- end }}
+{{- end }}
+{{- end }}

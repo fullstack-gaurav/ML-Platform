@@ -1,0 +1,41 @@
+{{- if and .Values.rollout.enabled (not .Values.kserve.enabled) }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "orate-application.name" . }}-stable
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+    orate.ai/traffic: stable
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/path: /metrics
+    prometheus.io/port: "{{ .Values.service.port }}"
+spec:
+  selector:
+    app.kubernetes.io/name: {{ include "orate-application.name" . }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "orate-application.name" . }}-canary
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+    orate.ai/traffic: canary
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/path: /metrics
+    prometheus.io/port: "{{ .Values.service.port }}"
+spec:
+  selector:
+    app.kubernetes.io/name: {{ include "orate-application.name" . }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+{{- end }}

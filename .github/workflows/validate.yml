@@ -1,0 +1,118 @@
+name: Validate GitOps chart
+
+# Cluster apply is Argo CD's job. This workflow validates Helm rendering.
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: Optional note
+        required: false
+        type: string
+        default: bootstrap
+  pull_request:
+    branches: [main]
+    paths:
+      - "Chart.yaml"
+      - "values.yaml"
+      - "templates/**"
+      - "applications/**"
+      - ".github/workflows/validate.yml"
+
+jobs:
+  helm:
+    name: Helm lint + template production applications
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+
+      - name: Validate chart
+        run: |
+          set -euo pipefail
+          helm lint .
+
+          for values in applications/*/values.yaml; do
+            app="$(basename "$(dirname "$values")")"
+            output="/tmp/${app}.yaml"
+            helm template "$app" . -n "$app" -f "$values" >"$output"
+
+            # Common agent services (Orate-AI/agents-platform).
+            if [[ "$(yq '.workload // "model"' "$values")" == "agent" ]]; then
+              grep -q 'kind: Deployment' "$output"
+              grep -q 'kind: ServiceAccount' "$output"
+              grep -q "serviceAccountName: ${app}" "$output"
+              grep -q 'orate.ai/workload-type: agent' "$output"
+              grep -q 'dkr.ecr.ap-south-1.amazonaws.com/orate-agents:' "$output"
+              for kind in Rollout InferenceService KongPlugin VirtualService; do
+                if grep -q "kind: ${kind}" "$output"; then
+                  echo "${app}: agent workload must not render ${kind}" >&2
+                  exit 1
+                fi
+              done
+              if grep -A2 'secretStoreRef:' "$output" | grep 'name:' | grep -vqE 'name: (aws-secrets-manager|platform-postgres)$'; then
+                echo "${app}: ExternalSecrets may only use the aws-secrets-manager or platform-postgres stores" >&2
+                exit 1
+              fi
+              echo "Validated agent application ${app}"
+              continue
+            fi
+
+            grep -q 'kind: InferenceService' "$output"
+            grep -q 'serving.kserve.io/deploymentMode: RawDeployment' "$output"
+
+            # Internal KServe LLMs (llm-router backends) have no public route or prediction log.
+            if [[ "$(yq '.kong.enabled' "$values")" == "false" && "$(yq '.predictionLog.enabled' "$values")" == "false" ]]; then
+              if grep -qE 'kind: (Ingress|KongPlugin)|logger:' "$output"; then
+                echo "${app}: internal KServe app must not render Kong routes or a prediction logger" >&2
+                exit 1
+              fi
+              echo "Validated internal KServe application ${app}"
+              continue
+            fi
+
+            grep -q "name: ${app}-predictor" "$output"
+            grep -q 'name: ROOT_PATH' "$output"
+            grep -q 'logger:' "$output"
+            grep -q 'prediction-logger.prediction-logger.svc.cluster.local/v1/kserve' "$output"
+
+            if grep -q 'kind: Rollout' "$output"; then
+              echo "${app}: KServe deployment must not render an Argo Rollout" >&2
+              exit 1
+            fi
+            if grep -q 'kind: Deployment' "$output"; then
+              echo "${app}: KServe deployment must not render a Helm Deployment" >&2
+              exit 1
+            fi
+            if grep -q 'kind: KongPlugin' "$output"; then
+              echo "${app}: KServe traffic must go directly to the predictor service, not Istio Host rewrite" >&2
+              exit 1
+            fi
+
+            echo "Validated KServe application ${app}"
+          done
+
+          # Keep the shared chart backwards-compatible for non-model HTTP services.
+          helm template legacy . -n legacy             --set name=legacy             --set image.repository=example.invalid/legacy             --set image.tag=test             --set rollout.enabled=false             --set istio.enabled=false             --set kong.enabled=false >/tmp/legacy.yaml
+          grep -q 'kind: Deployment' /tmp/legacy.yaml
+
+          helm template fastapi-log . -n fastapi-log \
+            --set name=fastapi-log \
+            --set image.repository=example.invalid/fastapi-log \
+            --set image.tag=test \
+            --set kserve.enabled=false \
+            --set rollout.enabled=false \
+            --set istio.enabled=false \
+            --set kong.enabled=true >/tmp/fastapi-log.yaml
+          grep -q 'name: fastapi-log-predict-log' /tmp/fastapi-log.yaml
+          grep -q 'plugin: http-log' /tmp/fastapi-log.yaml
+          grep -q '/v1/kong' /tmp/fastapi-log.yaml
+
+          # KServe monitoring uses a dedicated metrics Service so Prometheus does
+          # not depend on KServe's generated predictor Service labels/port names.
+          grep -q 'name: model-dummy-metrics' /tmp/model-dummy.yaml
+          grep -q 'orate.ai/metrics: model-dummy' /tmp/model-dummy.yaml
+          grep -q 'port: metrics' /tmp/model-dummy.yaml

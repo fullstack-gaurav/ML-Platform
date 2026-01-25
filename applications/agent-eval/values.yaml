@@ -1,0 +1,42 @@
+name: agent-eval
+workload: agent
+
+image:
+  repository: 898240539177.dkr.ecr.ap-south-1.amazonaws.com/orate-agents
+  tag: "agent-eval-f0a2d8d99887"
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+containerPort: 8080
+
+service:
+  enabled: true
+  port: 80
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 384Mi
+
+rollout:
+  enabled: false
+istio:
+  enabled: false
+kong:
+  enabled: false
+predictionLog:
+  enabled: false
+
+agent:
+  externalSecrets:
+    - name: router-client
+      store: aws-secrets-manager
+      data:
+        - secretKey: LLM_ROUTER_API_KEY
+          remoteKey: orator/dev/agents/llm-router
+          property: LITELLM_MASTER_KEY
+  postgres:
+    enabled: true

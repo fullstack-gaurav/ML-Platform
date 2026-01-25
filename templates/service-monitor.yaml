@@ -1,0 +1,24 @@
+{{- $monitoring := .Values.monitoring | default dict -}}
+{{- $serviceMonitor := $monitoring.serviceMonitor | default dict -}}
+{{- if and ($monitoring.enabled | default false) ($serviceMonitor.enabled | default true) }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "orate-application.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- if .Values.kserve.enabled }}
+      orate.ai/metrics: {{ include "orate-application.name" . }}
+      {{- else }}
+      app.kubernetes.io/name: {{ include "orate-application.name" . }}
+      {{- end }}
+  endpoints:
+    - port: {{ if .Values.kserve.enabled }}metrics{{ else }}http{{ end }}
+      path: {{ $serviceMonitor.path | default "/metrics" }}
+      interval: {{ $serviceMonitor.interval | default "15s" }}
+      scrapeTimeout: {{ $serviceMonitor.scrapeTimeout | default "10s" }}
+{{- end }}

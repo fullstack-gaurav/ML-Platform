@@ -1,0 +1,65 @@
+name: Automerge GitOps deploys
+
+# Squash-merge CI image-tag PRs (ci/*) without a human click.
+# GitHub auto-merge (--auto) is unavailable: this private repo cannot enable
+# branch protection on the current plan.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Optional PR number. If empty, merge every open ci/* PR.
+        required: false
+        type: string
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  automerge:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'ci/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Squash-merge GitOps PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          INPUT_PR: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          merge_pr() {
+            local pr="$1"
+            local state
+            state="$(gh pr view "$pr" --repo "$REPO" --json state --jq .state)"
+            if [[ "$state" == "MERGED" ]]; then
+              echo "PR ${pr} is already merged"
+              return 0
+            fi
+            gh pr merge "$pr" --repo "$REPO" --squash --delete-branch
+          }
+
+          if [[ -n "${EVENT_PR}" ]]; then
+            merge_pr "${EVENT_PR}"
+            exit 0
+          fi
+
+          if [[ -n "${INPUT_PR}" ]]; then
+            merge_pr "${INPUT_PR}"
+            exit 0
+          fi
+
+          mapfile -t prs < <(gh pr list --repo "$REPO" --base main --state open \
+            --json number,headRefName \
+            --jq '.[] | select(.headRefName | startswith("ci/")) | .number')
+          if [[ ${#prs[@]} -eq 0 ]]; then
+            echo "No open ci/* PRs to merge"
+            exit 0
+          fi
+          for pr in "${prs[@]}"; do
+            merge_pr "$pr"
+          done

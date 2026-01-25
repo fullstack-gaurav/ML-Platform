@@ -1,0 +1,71 @@
+name: model-dummy
+
+replicaCount: 2
+containerPort: 8080
+
+service:
+  enabled: false
+  port: 8080
+
+ingress:
+  enabled: false
+  className: nginx
+  host: model-dummy.local
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 5
+  cpuUtilization: 70
+
+rollout:
+  enabled: false
+
+istio:
+  enabled: false
+
+kong:
+  enabled: true
+
+predictionLog:
+  modelType: dummy
+
+kserve:
+  enabled: true
+  predictor:
+    containerName: kserve-container
+    image:
+      repository: 898240539177.dkr.ecr.ap-south-1.amazonaws.com/model-dummy
+      tag: "ebc4cfe7bd8f4456d466c96dce48eaefb1e79391"
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+monitoring:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+    path: /metrics
+    interval: 15s
+    scrapeTimeout: 10s
+  dashboard:
+    enabled: true
+    queries:
+      health: 'model_health{model="dummy-v0"}'
+      requests: 'sum(increase(model_requests_total{model="dummy-v0"}[5m]))'
+      requestRate: 'sum(rate(model_requests_total{model="dummy-v0"}[5m])) by (status)'
+      p95Latency: 'histogram_quantile(0.95, sum(rate(model_request_duration_seconds_bucket{model="dummy-v0"}[5m])) by (le))'
+      errorRate: 'sum(rate(model_requests_total{model="dummy-v0",status="error"}[5m])) / clamp_min(sum(rate(model_requests_total{model="dummy-v0"}[5m])), 1)'

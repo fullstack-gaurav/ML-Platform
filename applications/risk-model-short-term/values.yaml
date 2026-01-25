@@ -1,0 +1,71 @@
+name: risk-model-short-term
+
+replicaCount: 2
+containerPort: 8080
+
+service:
+  enabled: false
+  port: 8080
+
+ingress:
+  enabled: false
+  className: nginx
+  host: risk-model-short-term.local
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 5
+  cpuUtilization: 70
+
+rollout:
+  enabled: false
+
+istio:
+  enabled: false
+
+kong:
+  enabled: true
+
+predictionLog:
+  modelType: short-term-risk
+
+kserve:
+  enabled: true
+  predictor:
+    containerName: kserve-container
+    image:
+      repository: 898240539177.dkr.ecr.ap-south-1.amazonaws.com/model-dummy
+      tag: "d2f4c784be54095cc9915640b74d895ea6d80860"
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+monitoring:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+    path: /metrics
+    interval: 15s
+    scrapeTimeout: 10s
+  dashboard:
+    enabled: true
+    queries:
+      health: 'model_health{model="risk-model-short-term"}'
+      requests: 'sum(increase(model_requests_total{model="risk-model-short-term"}[5m]))'
+      requestRate: 'sum(rate(model_requests_total{model="risk-model-short-term"}[5m])) by (status)'
+      p95Latency: 'histogram_quantile(0.95, sum(rate(model_request_duration_seconds_bucket{model="risk-model-short-term"}[5m])) by (le))'
+      errorRate: 'sum(rate(model_requests_total{model="risk-model-short-term",status="error"}[5m])) / clamp_min(sum(rate(model_requests_total{model="risk-model-short-term"}[5m])), 1)'

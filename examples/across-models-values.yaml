@@ -1,0 +1,23 @@
+# Overlay: Istio weighted split across two models (A/B), pinned by header.
+# Requests without x-orate-model-ab still follow this app's canary/stable `primary` route.
+#
+# helm template . -f applications/model-dummy/values.yaml -f examples/across-models-values.yaml
+#
+# curl -H 'Host: model-dummy.local' -H 'x-orate-model-ab: true' \
+#   http://<WORKER_IP>:30081/models/model-dummy/predict
+
+istio:
+  enabled: true
+  extraHttpRoutes:
+    - name: across-models
+      match:
+        - headers:
+            x-orate-model-ab:
+              exact: "true"
+      destinations:
+        - host: model-dummy-stable.model-dummy.svc.cluster.local
+          port: 8080
+          weight: 50
+        - host: risk-model-short-term-stable.risk-model-short-term.svc.cluster.local
+          port: 8080
+          weight: 50

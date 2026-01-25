@@ -1,0 +1,66 @@
+# In-house small LLM behind llm-router (model group in-house-small).
+# OpenAI API: http://llm-inhouse-small-predictor.llm-inhouse-small.svc.cluster.local/openai/v1
+#
+# CPU on the ML worker by default (slow, but restricted data never leaves the cluster).
+# With devops-infra gpu_worker_count=1, switch to the GPU node:
+#   args: add --backend=vllm (drop --backend=huggingface)
+#   nodeSelector: {orate.ai/workload: gpu}; tolerations: key orate.ai/workload value gpu
+#   resources.limits: nvidia.com/gpu: 1
+name: llm-inhouse-small
+
+replicaCount: 1
+containerPort: 8080
+
+service:
+  enabled: false
+
+rollout:
+  enabled: false
+istio:
+  enabled: false
+kong:
+  enabled: false
+predictionLog:
+  enabled: false
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+
+kserve:
+  enabled: true
+  predictor:
+    containerName: kserve-container
+    image:
+      repository: kserve/huggingfaceserver
+      tag: "v0.14.1"
+      pullPolicy: IfNotPresent
+    args:
+      - --model_name=llm-inhouse-small
+      - --model_id=Qwen/Qwen2.5-0.5B-Instruct
+      - --backend=huggingface
+      - --dtype=float32
+      - --max_length=4096
+    env:
+      - name: HF_HOME
+        value: /tmp/hf
+    probePath: /v2/health/ready
+    # First start downloads the model from Hugging Face.
+    startupFailureThreshold: 120
+    nodeSelector:
+      orate.ai/workload: ml
+    tolerations:
+      - key: orate.ai/workload
+        operator: Equal
+        value: ml
+        effect: NoSchedule
+    resources:
+      requests:
+        cpu: 250m
+        memory: 2Gi
+      limits:
+        cpu: "2"
+        memory: 4Gi
+
+monitoring:
+  enabled: false

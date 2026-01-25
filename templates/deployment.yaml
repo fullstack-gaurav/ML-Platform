@@ -1,0 +1,58 @@
+{{- if and (not .Values.rollout.enabled) (not .Values.kserve.enabled) (not (include "orate-application.isAgent" .)) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "orate-application.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "orate-application.name" . }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "orate-application.name" . }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+      containers:
+        - name: app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.containerPort }}
+{{- $publicPath := include "orate-application.publicPath" . | trim }}
+{{- if $publicPath }}
+          args:
+            - uvicorn
+            - app.main:app
+            - --host
+            - "0.0.0.0"
+            - --port
+            - {{ .Values.containerPort | quote }}
+            - --root-path
+            - {{ $publicPath | quote }}
+{{- end }}
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+{{- end }}

@@ -1,0 +1,91 @@
+{{- if .Values.kserve.enabled }}
+{{- if .Values.rollout.enabled }}
+{{- fail "kserve.enabled cannot be combined with rollout.enabled; KServe owns the model workload" }}
+{{- end }}
+{{- $name := include "orate-application.name" . -}}
+{{- $publicPath := include "orate-application.publicPath" . | trim -}}
+{{- $predictor := .Values.kserve.predictor -}}
+{{- $probePath := $predictor.probePath | default "/health" -}}
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+  annotations:
+    serving.kserve.io/deploymentMode: RawDeployment
+spec:
+  predictor:
+    minReplicas: {{ .Values.autoscaling.minReplicas | default .Values.replicaCount }}
+    {{- if .Values.autoscaling.enabled }}
+    maxReplicas: {{ .Values.autoscaling.maxReplicas }}
+    {{- end }}
+    annotations:
+      sidecar.istio.io/inject: "false"
+    {{- with $predictor.nodeSelector }}
+    nodeSelector:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with $predictor.tolerations }}
+    tolerations:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with $predictor.volumes }}
+    volumes:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+{{- if .Values.predictionLog.enabled }}
+    logger:
+      mode: all
+      url: {{ printf "%s/v1/kserve?model_name=%s&model_type=%s" (include "orate-application.loggerService" .) $name (include "orate-application.modelType" .) | quote }}
+{{- end }}
+    containers:
+      - name: {{ .Values.kserve.predictor.containerName | default "kserve-container" }}
+        image: "{{ required "kserve.predictor.image.repository is required" .Values.kserve.predictor.image.repository }}:{{ required "kserve.predictor.image.tag is required" .Values.kserve.predictor.image.tag }}"
+        imagePullPolicy: {{ .Values.kserve.predictor.image.pullPolicy | default "IfNotPresent" }}
+        {{- with $predictor.args }}
+        args:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        ports:
+          - name: http1
+            containerPort: {{ .Values.containerPort }}
+            protocol: TCP
+        {{- if or $publicPath $predictor.env }}
+        env:
+          {{- if $publicPath }}
+          - name: ROOT_PATH
+            value: {{ $publicPath | quote }}
+          {{- end }}
+          {{- with $predictor.env }}
+          {{- toYaml . | nindent 10 }}
+          {{- end }}
+        {{- end }}
+        startupProbe:
+          httpGet:
+            path: {{ $probePath }}
+            port: {{ .Values.containerPort }}
+          periodSeconds: 5
+          failureThreshold: {{ $predictor.startupFailureThreshold | default 36 }}
+        readinessProbe:
+          httpGet:
+            path: {{ $probePath }}
+            port: {{ .Values.containerPort }}
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: {{ $probePath }}
+            port: {{ .Values.containerPort }}
+          periodSeconds: 20
+        {{- with $predictor.volumeMounts }}
+        volumeMounts:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        resources:
+          {{- toYaml .Values.kserve.predictor.resources | nindent 10 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+{{- end }}

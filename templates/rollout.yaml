@@ -1,0 +1,104 @@
+{{- if and .Values.rollout.enabled (not .Values.kserve.enabled) }}
+{{- $strategy := include "orate-application.strategy" . -}}
+{{- $canary := .Values.rollout.canary | default dict -}}
+{{- $blueGreen := .Values.rollout.blueGreen | default dict -}}
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: {{ include "orate-application.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  revisionHistoryLimit: 3
+  progressDeadlineSeconds: {{ .Values.rollout.progressDeadlineSeconds | default 600 }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "orate-application.name" . }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "orate-application.name" . }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+      containers:
+        - name: app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.containerPort }}
+{{- $publicPath := include "orate-application.publicPath" . | trim }}
+{{- if $publicPath }}
+          args:
+            - uvicorn
+            - app.main:app
+            - --host
+            - "0.0.0.0"
+            - --port
+            - {{ .Values.containerPort | quote }}
+            - --root-path
+            - {{ $publicPath | quote }}
+{{- end }}
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+  strategy:
+{{- if eq $strategy "blueGreen" }}
+    blueGreen:
+      activeService: {{ include "orate-application.name" . }}-stable
+      previewService: {{ include "orate-application.name" . }}-canary
+      autoPromotionEnabled: {{ $blueGreen.autoPromotionEnabled | default true }}
+      scaleDownDelaySeconds: {{ $blueGreen.scaleDownDelaySeconds | default 30 }}
+      abortScaleDownDelaySeconds: {{ $blueGreen.abortScaleDownDelaySeconds | default .Values.rollout.abortScaleDownDelaySeconds | default 30 }}
+      {{- if .Values.rollout.analysis.enabled }}
+      prePromotionAnalysis:
+        templates:
+          - templateName: {{ include "orate-application.name" . }}-health
+      {{- end }}
+{{- else }}
+    canary:
+      stableService: {{ include "orate-application.name" . }}-stable
+      canaryService: {{ include "orate-application.name" . }}-canary
+      scaleDownDelaySeconds: {{ $canary.scaleDownDelaySeconds | default 30 }}
+      abortScaleDownDelaySeconds: {{ .Values.rollout.abortScaleDownDelaySeconds | default 30 }}
+      {{- if .Values.istio.enabled }}
+      trafficRouting:
+        istio:
+          virtualService:
+            name: {{ include "orate-application.name" . }}
+            routes:
+              - primary
+      {{- end }}
+      steps:
+        {{- range $step := ($canary.steps | default list) }}
+        {{- if $step.setWeight }}
+        - setWeight: {{ $step.setWeight }}
+        {{- else if hasKey $step "pause" }}
+        - pause:
+            duration: {{ if kindIs "string" $step.pause }}{{ $step.pause }}{{ else }}{{ $.Values.rollout.pauseSeconds }}s{{ end }}
+        {{- else if and $step.analysis $.Values.rollout.analysis.enabled }}
+        - analysis:
+            templates:
+              - templateName: {{ include "orate-application.name" $ }}-health
+        {{- end }}
+        {{- end }}
+{{- end }}
+{{- end }}

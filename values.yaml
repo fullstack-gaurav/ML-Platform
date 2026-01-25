@@ -1,0 +1,195 @@
+name: ""
+
+# model: FastAPI or KServe model app (Rollout/Deployment/InferenceService, Kong, prediction log).
+# agent: common agent service from Orate-AI/agents-platform (see `agent` below).
+workload: model
+
+image:
+  repository: ""
+  tag: ""
+  pullPolicy: IfNotPresent
+
+replicaCount: 2
+
+containerPort: 8080
+
+service:
+  enabled: true
+  port: 80
+
+ingress:
+  enabled: false
+  className: nginx
+  host: ""
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: 1
+    memory: 1Gi
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  cpuUtilization: 70
+
+rollout:
+  # canary = Istio weight split + Prometheus analysis abort
+  # blueGreen = instant switch of the active Service after preview is healthy
+  enabled: true
+  strategy: canary
+  pauseSeconds: 30
+  progressDeadlineSeconds: 600
+  # After analysis abort, keep the failed canary this long for debugging, then scale down.
+  abortScaleDownDelaySeconds: 30
+  canary:
+    scaleDownDelaySeconds: 30
+    steps:
+      - setWeight: 10
+      - pause: true
+      - analysis: true
+      - setWeight: 25
+      - pause: true
+      - analysis: true
+      - setWeight: 50
+      - pause: true
+      - analysis: true
+      - setWeight: 100
+  blueGreen:
+    autoPromotionEnabled: true
+    scaleDownDelaySeconds: 30
+    abortScaleDownDelaySeconds: 30
+  analysis:
+    enabled: false
+    interval: 10s
+    minHealth: 1
+    maxErrorRate: 0.05
+    prometheusAddress: http://prometheus.monitoring.svc.cluster.local:9090
+    errorRate:
+      enabled: false
+
+istio:
+  enabled: true
+  # Weighted routes evaluated before the Rollouts-managed `primary` route.
+  # Use this to A/B two models (FQDN of the other app's stable Service).
+  extraHttpRoutes: []
+  # - name: across-models
+  #   match:
+  #     - headers:
+  #         x-orate-model-ab:
+  #           exact: "true"
+  #   destinations:
+  #     - host: model-dummy-stable.model-dummy.svc.cluster.local
+  #       port: 8080
+  #       weight: 50
+  #     - host: risk-model-short-term-stable.risk-model-short-term.svc.cluster.local
+  #       port: 8080
+  #       weight: 50
+
+# Kong is the public API. Traffic goes Kong → Istio ingress → this app (canary weights).
+kong:
+  enabled: true
+  ingressClass: kong
+  apiHost: api.local
+  pathPrefix: /models
+
+# Async prediction log into platform Postgres (ml.ml_models). FastAPI apps use
+# a Kong plugin; KServe apps use the InferenceService logger. New GitOps apps
+# inherit this without a new table.
+predictionLog:
+  enabled: true
+  modelType: ""
+  loggerService: http://prediction-logger.prediction-logger.svc.cluster.local
+
+# Optional application monitoring defaults. Applications can override these
+# values in applications/<app>/values.yaml.
+monitoring:
+  enabled: false
+  serviceMonitor:
+    enabled: false
+    path: /metrics
+    interval: 15s
+    scrapeTimeout: 10s
+  dashboard:
+    enabled: false
+    queries:
+      health: ""
+      requests: ""
+      requestRate: ""
+      p95Latency: ""
+      errorRate: ""
+
+# Optional KServe deployment. Disabled by default so the shared chart can lint/render
+# without requiring application-specific predictor configuration.
+kserve:
+  enabled: false
+  predictor:
+    containerName: kserve-container
+    image:
+      repository: ""
+      tag: ""
+      pullPolicy: IfNotPresent
+    resources: {}
+    # Extra predictor settings for non-FastAPI servers (e.g. kserve/huggingfaceserver LLMs).
+    args: []
+    env: []
+    nodeSelector: {}
+    tolerations: []
+    probePath: /health
+    startupFailureThreshold: 36
+
+# workload: agent only. Plain Deployment + ServiceAccount; no Rollout, Istio, Kong
+# or prediction log. Secrets come from External Secrets (devops-platform stores).
+# Optional public route through Kong: set agent.kong.enabled: true (and optionally
+# agent.kong.pathPrefix, default /agents) in the app values. Left out of the defaults
+# on purpose: defaults feed the pod config-hash, so adding them restarts every agent.
+# The app must authenticate its own callers (the NodePort is internet-reachable).
+agent:
+  command: []
+  args: []
+  # Plain environment variables (name: value).
+  env: {}
+  # ExternalSecrets whose target Secrets are loaded with envFrom. Either extract a
+  # whole JSON secret, or map individual keys:
+  # - name: llm-providers
+  #   store: aws-secrets-manager
+  #   extract: orator/dev/agents/llm-providers
+  # - name: router-client
+  #   store: aws-secrets-manager
+  #   data:
+  #     - secretKey: LLM_ROUTER_API_KEY
+  #       remoteKey: orator/dev/agents/llm-router
+  #       property: LITELLM_MASTER_KEY
+  externalSecrets: []
+  # PGHOST/PGPORT/PGUSER/PGPASSWORD/PGDATABASE from postgres/postgres-app
+  # (ClusterSecretStore platform-postgres). databaseUrlSchema also renders
+  # DATABASE_URL=postgresql://...?schema=<schema> (LiteLLM/Prisma).
+  postgres:
+    enabled: false
+    host: postgres-rw.postgres.svc.cluster.local
+    port: "5432"
+    databaseUrlSchema: ""
+  probes:
+    livenessPath: /health
+    readinessPath: /health
+    startupFailureThreshold: 36
+  # Defaults to the ML worker: the platform worker is CPU-tight.
+  nodeSelector:
+    orate.ai/workload: ml
+  tolerations:
+    - key: orate.ai/workload
+      operator: Equal
+      value: ml
+      effect: NoSchedule
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+  rbac:
+    # ClusterRole rules bound to the app's ServiceAccount.
+    clusterRules: []
+    # Namespaced Roles: [{namespace: argocd, rules: [...]}]
+    roles: []

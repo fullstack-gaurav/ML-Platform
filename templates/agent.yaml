@@ -1,0 +1,231 @@
+{{- if include "orate-application.isAgent" . }}
+{{- if or .Values.rollout.enabled .Values.kserve.enabled .Values.istio.enabled .Values.kong.enabled }}
+{{- fail "workload=agent requires rollout, kserve, istio and kong to be disabled" }}
+{{- end }}
+{{- $name := include "orate-application.name" . -}}
+{{- $agent := .Values.agent -}}
+{{- $pg := $agent.postgres | default dict -}}
+{{- $probes := $agent.probes | default dict -}}
+{{- $rbac := $agent.rbac | default dict -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+{{- range $es := $agent.externalSecrets }}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $es.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" $ | nindent 4 }}
+spec:
+  refreshInterval: {{ $es.refreshInterval | default "1h" }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ required "agent.externalSecrets[].store is required" $es.store }}
+  target:
+    name: {{ $es.name }}
+    creationPolicy: Owner
+  {{- if $es.extract }}
+  dataFrom:
+    - extract:
+        key: {{ $es.extract }}
+  {{- else }}
+  data:
+    {{- range $d := required "agent.externalSecrets[] needs extract or data" $es.data }}
+    - secretKey: {{ $d.secretKey }}
+      remoteRef:
+        key: {{ $d.remoteKey }}
+        {{- if $d.property }}
+        property: {{ $d.property }}
+        {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- if $pg.enabled }}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $name }}-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: platform-postgres
+  target:
+    name: {{ $name }}-postgres
+    creationPolicy: Owner
+    {{- if $pg.databaseUrlSchema }}
+    template:
+      engineVersion: v2
+      mergePolicy: Merge
+      data:
+        DATABASE_URL: {{ printf "postgresql://{{ .PGUSER | urlquery }}:{{ .PGPASSWORD | urlquery }}@%s:%s/{{ .PGDATABASE }}?schema=%s" $pg.host (toString $pg.port) $pg.databaseUrlSchema | quote }}
+    {{- end }}
+  data:
+    - secretKey: PGUSER
+      remoteRef: { key: postgres-app, property: username }
+    - secretKey: PGPASSWORD
+      remoteRef: { key: postgres-app, property: password }
+    - secretKey: PGDATABASE
+      remoteRef: { key: postgres-app, property: dbname }
+{{- end }}
+{{- if $rbac.clusterRules }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: orate-agent-{{ $name }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+rules:
+  {{- toYaml $rbac.clusterRules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: orate-agent-{{ $name }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: orate-agent-{{ $name }}
+{{- end }}
+{{- range $role := $rbac.roles }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: orate-agent-{{ $name }}
+  namespace: {{ $role.namespace }}
+  labels:
+    {{- include "orate-application.labels" $ | nindent 4 }}
+rules:
+  {{- toYaml $role.rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: orate-agent-{{ $name }}
+  namespace: {{ $role.namespace }}
+  labels:
+    {{- include "orate-application.labels" $ | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: orate-agent-{{ $name }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orate-application.labels" . | nindent 4 }}
+    orate.ai/workload-type: agent
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+        orate.ai/workload-type: agent
+      annotations:
+        orate.ai/config-hash: {{ toJson $agent | sha256sum | trunc 16 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- with $agent.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $agent.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $agent.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: app
+          image: "{{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with $agent.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $agent.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.containerPort }}
+          env:
+            - name: ORATE_APP
+              value: {{ $name | quote }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- if $pg.enabled }}
+            - name: PGHOST
+              value: {{ $pg.host | quote }}
+            - name: PGPORT
+              value: {{ $pg.port | toString | quote }}
+            {{- end }}
+            {{- range $k, $v := $agent.env }}
+            - name: {{ $k }}
+              value: {{ $v | toString | quote }}
+            {{- end }}
+          {{- if or $agent.externalSecrets $pg.enabled }}
+          envFrom:
+            {{- range $es := $agent.externalSecrets }}
+            - secretRef:
+                name: {{ $es.name }}
+            {{- end }}
+            {{- if $pg.enabled }}
+            - secretRef:
+                name: {{ $name }}-postgres
+            {{- end }}
+          {{- end }}
+          startupProbe:
+            httpGet: { path: {{ $probes.readinessPath | default "/health" }}, port: http }
+            periodSeconds: 5
+            failureThreshold: {{ $probes.startupFailureThreshold | default 36 }}
+          readinessProbe:
+            httpGet: { path: {{ $probes.readinessPath | default "/health" }}, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: {{ $probes.livenessPath | default "/health" }}, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+{{- end }}

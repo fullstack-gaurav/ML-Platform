@@ -1,0 +1,31 @@
+{{- if and .Values.rollout.enabled .Values.rollout.analysis.enabled (not .Values.kserve.enabled) }}
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: {{ include "orate-application.name" . }}-health
+  namespace: {{ .Release.Namespace }}
+spec:
+  metrics:
+    - name: model-health
+      interval: {{ .Values.rollout.analysis.interval }}
+      count: 3
+      failureLimit: 1
+      successCondition: result[0] >= {{ .Values.rollout.analysis.minHealth }}
+      provider:
+        prometheus:
+          address: {{ .Values.rollout.analysis.prometheusAddress | quote }}
+          query: |
+            {{ .Values.rollout.analysis.healthQuery | default "vector(0)" | nindent 12 }}
+{{- if dig "errorRate" "enabled" false .Values.rollout.analysis }}
+    - name: model-error-rate
+      interval: {{ .Values.rollout.analysis.interval }}
+      count: 3
+      failureLimit: 1
+      successCondition: result[0] <= {{ .Values.rollout.analysis.maxErrorRate }}
+      provider:
+        prometheus:
+          address: {{ .Values.rollout.analysis.prometheusAddress | quote }}
+          query: |
+            {{ .Values.rollout.analysis.errorRateQuery | default "vector(1)" | nindent 12 }}
+{{- end }}
+{{- end }}

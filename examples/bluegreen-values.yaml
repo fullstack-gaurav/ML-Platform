@@ -1,0 +1,19 @@
+# Overlay: instant switch instead of weighted canary.
+# helm template . -f applications/model-dummy/values.yaml -f examples/bluegreen-values.yaml
+#
+# Or set in applications/<app>/values.yaml:
+#   rollout:
+#     strategy: blueGreen
+
+rollout:
+  enabled: true
+  strategy: blueGreen
+  blueGreen:
+    autoPromotionEnabled: true
+    scaleDownDelaySeconds: 30
+
+istio:
+  enabled: true
+
+kong:
+  enabled: true
